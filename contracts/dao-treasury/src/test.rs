@@ -1574,7 +1574,7 @@ mod properties {
             let mut start: Option<u64> = None;
             let mut in_window = 0i128;
             for &(at, amount) in &paid {
-                if start.map_or(true, |s| at >= s + width) {
+                if start.is_none_or(|s| at >= s + width) {
                     start = Some(at);
                     in_window = 0;
                 }
