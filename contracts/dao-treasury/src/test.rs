@@ -142,8 +142,7 @@ fn refused<T: core::fmt::Debug, E: core::fmt::Debug>(
     result: Result<Result<T, E>, Result<Error, soroban_sdk::InvokeError>>,
 ) -> Error {
     result
-        .err()
-        .expect("was not refused")
+        .expect_err("was not refused")
         .expect("refused, but not by the contract")
 }
 
@@ -258,7 +257,7 @@ fn a_treasury_that_could_not_work_cannot_be_created() {
 
     // And the members have to be members.
     assert!(
-        creation_fails(strict(), |env| Vec::new(env)),
+        creation_fails(strict(), Vec::new),
         "created with nobody in it"
     );
     assert!(
@@ -1041,6 +1040,58 @@ fn what_one_member_can_spend_is_bounded_by_what_was_voted() {
         );
     }
     assert_eq!(f.balance(&f.payee), 300);
+}
+
+/// The spend limit is one number and one window, whatever is spent. It is not a
+/// limit per token: a treasury holding two tokens shares one allowance between
+/// them, counted in each token's smallest unit. This pins that, so a change to it
+/// is a decision and not an accident. See issue #15 for the per-token design.
+#[test]
+fn one_spend_window_is_shared_by_every_token() {
+    let f = setup(Policy {
+        spend_limit: 500,
+        spend_window: DAY,
+        ..strict()
+    });
+    f.env.mock_all_auths();
+
+    // A second token in the same treasury, with plenty of it.
+    let other = f
+        .env
+        .register_stellar_asset_contract_v2(Address::generate(&f.env))
+        .address();
+    token::StellarAssetClient::new(&f.env, &other).mint(&f.contract, &1_000_000);
+    let other_balance = |of: &Address| token::Client::new(&f.env, &other).balance(of);
+
+    // 300 of the first token uses 300 of the one allowance.
+    f.client.spend(&f.ada, &f.token, &f.payee, &300);
+    assert_eq!(f.client.spendable(), 200);
+
+    // So 201 of the second token is refused, though none of it has been spent,
+    assert_eq!(
+        refused(f.client.try_spend(&f.bo, &other, &f.payee, &201)),
+        Error::SpendLimitExceeded
+    );
+    assert_eq!(other_balance(&f.payee), 0);
+    // and what is left of the allowance can be spent in either.
+    f.client.spend(&f.bo, &other, &f.payee, &200);
+    assert_eq!(other_balance(&f.payee), 200);
+    assert_eq!(f.client.spendable(), 0);
+    assert_eq!(
+        refused(f.client.try_spend(&f.ada, &f.token, &f.payee, &1)),
+        Error::SpendLimitExceeded
+    );
+
+    // When the window turns over, the one allowance comes back for both.
+    f.at(DAY + 1);
+    assert_eq!(f.client.spendable(), 500);
+    f.client.spend(&f.ada, &other, &f.payee, &500);
+    assert_eq!(
+        refused(f.client.try_spend(&f.ada, &f.token, &f.payee, &1)),
+        Error::SpendLimitExceeded
+    );
+    assert_eq!(f.balance(&f.payee), 300);
+    assert_eq!(other_balance(&f.payee), 700);
 }
 
 /// A spend that did not happen has not used any of the window up.
